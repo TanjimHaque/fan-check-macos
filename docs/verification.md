@@ -2,7 +2,12 @@
 
 Use a clean source checkout and run the build, smoke checks and read-only probe in the README. Test the hardware claims on a 16-inch M1 Max MacBookPro18,2 with administrator authorization before listing manual writes as verified.
 
-During local testing on macOS 27.2.1, both fans accepted custom targets. One sample showed about 4,947 and 5,370 RPM against targets of 4,963 and 5,348 RPM. The helper also logged a return to System. The simulated controller covers sleep and helper restart. Repeat those recovery checks on hardware before ending the preview phase.
+## 1.0.0 verification
+
+- On MacBookPro18,2 with macOS 27.2.1, both fans tracked fixed targets of 2,200 and 2,600 RPM. The installed app switched between fixed control and a curve with distinct fan targets. Its timed max test reported peaks of approximately 5,400 and 5,820 RPM and returned to the preceding curve.
+- On that Mac, the installed helper verified both fans were automatic before actual sleep, resumed the same user's curve after wake, and returned both fans to automatic after launchd restarted the interrupted helper. The uninstaller removed the app and service, and a clean reinstall opened in System mode.
+- macOS accessibility inspection confirmed that live fan readings expose actual and target RPM and that the curve's numeric fields expose individual labels and units. The exact-value editor accepted focus and an edit. Adding and removing a point updated the editable list. Both light and dark appearances were rendered and inspected.
+- A separately built client was rejected by the installed helper. The release archive built from a clean extraction. The 20 simulated controller cases include session changes and restart recovery. The app-level profile check covers saving and reopening data, export and import, duplication, naming, and deletion.
 
 ## UI
 
@@ -22,4 +27,4 @@ On the supported Mac, close other fan utilities, apply a curve in the installed 
 - Quit the app with a curve active, then check that the probe still shows manual mode. Reopen and choose **System**.
 - While a custom profile is active, sleep and wake the Mac. Confirm macOS regains control during sleep and that the same user’s profile can resume with fresh readings. Confirm that a logout and a restart both clear active control.
 - While a custom profile is active, use administrator approval to stop the helper with `sudo launchctl kill SIGKILL system/io.fancheck.macos.controller`. Confirm the restarted service recovers both fans, starts in System, and clears its recovery record. Uninstall and verify that the app and launch service are removed.
-- Record model, macOS version, and observed speeds. Keep hardware support marked experimental until these checks pass.
+- Record the Mac model, macOS version, and measured speeds when validating a new hardware or OS configuration.
