@@ -102,6 +102,8 @@ public final class FanController {
     private var preSpinDeadline: Double?
     private var controlled = false
     private var ownsRecovery = false
+    private var attemptedManualInProcess = false
+    private var returnedToSystemInProcess = false
     private var requests: [Int: TargetWrite] = [:]
     private var engine = CurveEngine()
     private var sleeping = false
@@ -134,6 +136,11 @@ public final class FanController {
             return .init(state: state)
         case .system:
             lastTest = nil
+            last = hardware.sample()
+            if last.canControl && last.fans.contains(where: { $0.mode == 1 }) {
+                // An explicit System selection can recover manual modes left by an earlier process.
+                ownsRecovery = true
+            }
             suspend(reason: nil)
         case .apply:
             guard let mode = command.mode, mode != .system, let profile = command.profile else {
@@ -202,7 +209,9 @@ public final class FanController {
         last = hardware.sample()
         reconcileConsole(console)
 
-        if !controlled && (ownsRecovery || journal.pending) && !restoreIfNeeded() { return }
+        let manualOutsideProfile = last.fans.contains { $0.mode == 1 }
+        let journalNeedsRecovery = journal.pending && (!returnedToSystemInProcess || manualOutsideProfile)
+        if !controlled && (ownsRecovery || journalNeedsRecovery) && !restoreIfNeeded() { return }
         if sleeping {
             status = reporting(.paused, "Cooling is managed by macOS during sleep.")
             return
@@ -283,7 +292,9 @@ public final class FanController {
                 return
             }
             ownsRecovery = true
+            returnedToSystemInProcess = false
             for fan in last.fans {
+                attemptedManualInProcess = true
                 guard let target = proposed[fan.id], hardware.setManual(fan: fan.id),
                       hardware.target(fan: fan.id, rpm: target) else {
                     requestDeclined(parked: parked)
@@ -398,12 +409,18 @@ public final class FanController {
         }
         let left = hardware.restore(fan: 0)
         let right = hardware.restore(fan: 1)
-        hardware.reopen()
-        let verified = hardware.sample().fans
-        guard left, right, verified.map(\.id) == [0, 1], verified.allSatisfy(\.automatic), journal.clear() else {
+        let verified = hardware.readFansIndependently()
+        guard left, right, verified.map(\.id) == [0, 1], verified.allSatisfy(\.automatic) else {
             status = reporting(.recovering, "Checking that both fans return to macOS control.")
             return false
         }
+        // A process that issued manual writes can verify a live handoff, but only a new
+        // process can verify the state after the original connection has been torn down.
+        if !attemptedManualInProcess && !journal.clear() {
+            status = reporting(.recovering, "Checking that both fans return to macOS control.")
+            return false
+        }
+        returnedToSystemInProcess = attemptedManualInProcess
         ownsRecovery = false
         return true
     }

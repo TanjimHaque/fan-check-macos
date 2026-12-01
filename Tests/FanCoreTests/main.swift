@@ -240,7 +240,7 @@ final class ControllerTests {
         expectEqual(controller.status.phase, .active)
         command(.system, controller, at: 16)
         expect(mac.reading.fans.allSatisfy(\.automatic))
-        expectFalse(journal.pending)
+        expect(journal.pending)
     }
 
     func testStandaloneTestReturnsToSystem() {
@@ -295,7 +295,7 @@ final class ControllerTests {
         let controller = FanController(hardware: mac, journal: journal)
         apply(controller)
         expectEqual(controller.status.phase, .waiting)
-        expectFalse(journal.pending)
+        expect(journal.pending)
         controller.tick(now: 4, console: owner)
         expectEqual(mac.manualAttempts, 1)
         mac.wakeParkedFans()
@@ -318,7 +318,7 @@ final class ControllerTests {
         mac.reading.cpu = nil
         controller.tick(now: 3, console: owner)
         expectEqual(controller.status.phase, .suspended)
-        expectFalse(journal.pending)
+        expect(journal.pending)
     }
 
     func testPartialWriteFailureRestoresBothFansAndRetriesRecovery() {
@@ -334,7 +334,7 @@ final class ControllerTests {
         controller.tick(now: 2, console: owner)
         expectEqual(controller.status.phase, .system)
         expect(mac.reading.fans.allSatisfy(\.automatic))
-        expectFalse(journal.pending)
+        expect(journal.pending)
     }
 
     func testRecoveryWaitsForFreshAutomaticModesAndRetainsOwnershipWithoutTheJournal() {
@@ -351,8 +351,27 @@ final class ControllerTests {
         mac.delaysRestorationReadback = false
         controller.tick(now: 2, console: owner)
         expectEqual(controller.status.phase, .system)
-        expectFalse(journal.pending)
+        expect(journal.pending)
         expect(mac.reading.fans.allSatisfy(\.automatic))
+    }
+
+    func testAReplacementHelperRestoresModesThatReappearWhenTheWriterCloses() {
+        let mac = SimulatedMac()
+        let journal = MemoryJournal()
+        let controller = FanController(hardware: mac, journal: journal)
+        apply(controller)
+        command(.system, controller, at: 1)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
+        expect(journal.pending)
+
+        // Reproduce the modes seen on the M1 Max after the original connection closes.
+        mac.reading.fans[0].mode = 1
+        mac.reading.fans[1].mode = 1
+        let replacement = FanController(hardware: mac, journal: journal)
+        replacement.tick(now: 2, console: owner)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
+        expectFalse(journal.pending)
+        expectEqual(replacement.status.phase, .system)
     }
 
     func testSleepWakeAndLogout() {
@@ -426,6 +445,8 @@ final class ControllerTests {
         expectEqual(controller.status.phase, .suspended)
         expectEqual(mac.reading.fans[0].mode, 1)
         expectEqual(mac.manualAttempts, 0)
+        command(.system, controller, at: 2)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
     }
 }
 
@@ -443,6 +464,7 @@ run("testParkedFansWaitAndRetryWhenSpinning", ControllerTests().testParkedFansWa
 run("testHotOrMissingReadingsRestoreSystem", ControllerTests().testHotOrMissingReadingsRestoreSystem)
 run("testPartialWriteFailureRestoresBothFansAndRetriesRecovery", ControllerTests().testPartialWriteFailureRestoresBothFansAndRetriesRecovery)
 run("testRecoveryWaitsForFreshAutomaticModesAndRetainsOwnershipWithoutTheJournal", ControllerTests().testRecoveryWaitsForFreshAutomaticModesAndRetainsOwnershipWithoutTheJournal)
+run("testAReplacementHelperRestoresModesThatReappearWhenTheWriterCloses", ControllerTests().testAReplacementHelperRestoresModesThatReappearWhenTheWriterCloses)
 run("testSleepWakeAndLogout", ControllerTests().testSleepWakeAndLogout)
 run("testWakeWaitsForTelemetryWithoutReacquiringTheFans", ControllerTests().testWakeWaitsForTelemetryWithoutReacquiringTheFans)
 run("testNewConsoleSessionRestoresBeforeApplyingItsOwnProfile", ControllerTests().testNewConsoleSessionRestoresBeforeApplyingItsOwnProfile)

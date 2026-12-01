@@ -82,10 +82,12 @@ public protocol FanHardware: AnyObject {
     func target(fan: Int, rpm: Double) -> Bool
     func restore(fan: Int) -> Bool
     func reopen()
+    func readFansIndependently() -> [FanReading]
 }
 
 public extension FanHardware {
     func reopen() {}
+    func readFansIndependently() -> [FanReading] { sample().fans }
 }
 
 public final class SMCFanHardware: FanHardware {
@@ -113,6 +115,10 @@ public final class SMCFanHardware: FanHardware {
         fc_smc_close(connection)
         connection = 0
         recoveryReads = 0
+    }
+
+    public func readFansIndependently() -> [FanReading] {
+        SMCFanHardware(model: expectedModel).sample().fans
     }
 
     private func byte(_ key: String) -> UInt8? {
