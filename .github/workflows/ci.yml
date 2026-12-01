@@ -19,5 +19,7 @@ jobs:
         run: |
           ./Scripts/build.sh
           ./Scripts/install.sh --check
+      - name: Check saved profile workflows
+        run: '"build/Fan Check.app/Contents/MacOS/FanCheck" --check-profile-workflows "$RUNNER_TEMP"'
       - name: Verify the source release package
         run: ./Scripts/package-release.sh

@@ -52,7 +52,14 @@ enum FanCheckMain {
     @MainActor
     static func main() {
         let arguments = CommandLine.arguments
-        if arguments.count == 3, arguments[1] == "--render-screenshots" {
+        if arguments.count == 3, arguments[1] == "--check-profile-workflows" {
+            do {
+                try ProfileWorkflowChecks.run(in: URL(fileURLWithPath: arguments[2], isDirectory: true))
+            } catch {
+                fputs("Profile workflow check failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        } else if arguments.count == 3, arguments[1] == "--render-screenshots" {
             NSApplication.shared.setActivationPolicy(.prohibited)
             do { try renderScreenshots(to: URL(fileURLWithPath: arguments[2], isDirectory: true)) }
             catch {

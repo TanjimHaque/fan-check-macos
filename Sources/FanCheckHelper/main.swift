@@ -37,6 +37,12 @@ private final class Host {
     func powerChanged(sleeping: Bool) {
         queue.sync {
             settlePowerChange(controller, sleeping: sleeping, console: Self.consoleUID())
+            if sleeping && controller.status.phase == .paused {
+                log.notice("System control confirmed before sleep")
+            }
+            if !sleeping {
+                log.notice("Wake notification received")
+            }
             recordPhase()
         }
     }
@@ -139,7 +145,6 @@ private func recover() -> Int32 {
 
 if CommandLine.arguments.dropFirst() == ["--probe"] { exit(probe()) }
 if CommandLine.arguments.dropFirst() == ["--recover"] { exit(recover()) }
-if CommandLine.arguments.dropFirst() == ["--hardware-check"] { exit(HardwareAcceptance.run()) }
 
 guard geteuid() == 0, let identity = FanCheckService.identity() else {
     fputs("Install the Fan Check helper using the repository installer.\n", stderr)

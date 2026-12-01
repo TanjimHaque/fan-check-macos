@@ -14,7 +14,7 @@ During local testing on macOS 27.2.1, both fans accepted custom targets. One sam
 
 ## Live controller
 
-On the supported Mac, `sudo ./Scripts/verify-hardware.sh` exercises fixed targets, independent curves, the timed max test, a real sleep and wake, interrupted-control recovery, and automatic launchd restart. Close the app and other fan utilities first. The test sleeps the Mac once and waits for you to wake it. It starts the installed helper again in System mode when finished.
+On the supported Mac, close other fan utilities, apply a curve in the installed app, and run `sudo ./Scripts/verify-hardware.sh` from a local Terminal. The script verifies actual sleep and same-user resume. It then interrupts the installed helper and checks that launchd restarts it in System mode. Save your work first and wake the Mac with a key after the display turns off.
 
 - Close other fan utilities, install the helper, and open the installed app. Verify the probe agrees with the live cards. Confirm that authentication prevents a modified or differently signed app from reaching the helper.
 - With both fans running under macOS, choose **Fixed**. Set Fan 1 to 2,200 RPM and Fan 2 to 2,600 RPM. Confirm the target moves immediately and measured speed approaches each setting. Choose **System** and verify both SMC modes are automatic.

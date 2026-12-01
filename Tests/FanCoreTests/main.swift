@@ -58,6 +58,7 @@ private final class SimulatedMac: FanHardware {
     var allowManual = true
     var rejectsTargetOn: Int?
     var delaysTargetReadback = false
+    var delaysRestorationReadback = false
     var blocksRestore = false
     var manualAttempts = 0
     var targets: [Int: Double] = [:]
@@ -94,7 +95,7 @@ private final class SimulatedMac: FanHardware {
     func restore(fan: Int) -> Bool {
         restoreAttempts += 1
         guard !blocksRestore else { return false }
-        reading.fans[fan].mode = 0
+        if !delaysRestorationReadback { reading.fans[fan].mode = 0 }
         return true
     }
 
@@ -336,6 +337,24 @@ final class ControllerTests {
         expectFalse(journal.pending)
     }
 
+    func testRecoveryWaitsForFreshAutomaticModesAndRetainsOwnershipWithoutTheJournal() {
+        let mac = SimulatedMac()
+        let journal = MemoryJournal()
+        let controller = FanController(hardware: mac, journal: journal)
+        apply(controller)
+        journal.pending = false
+        mac.delaysRestorationReadback = true
+        command(.system, controller, at: 1)
+        expectEqual(controller.status.phase, .recovering)
+        expect(journal.pending)
+        expectEqual(mac.reading.fans.map(\.mode), [1, 1])
+        mac.delaysRestorationReadback = false
+        controller.tick(now: 2, console: owner)
+        expectEqual(controller.status.phase, .system)
+        expectFalse(journal.pending)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
+    }
+
     func testSleepWakeAndLogout() {
         let mac = SimulatedMac()
         let controller = FanController(hardware: mac, journal: MemoryJournal())
@@ -423,6 +442,7 @@ run("testLateTargetReadbackIsToleratedButMissingConfirmationRestoresSystem", Con
 run("testParkedFansWaitAndRetryWhenSpinning", ControllerTests().testParkedFansWaitAndRetryWhenSpinning)
 run("testHotOrMissingReadingsRestoreSystem", ControllerTests().testHotOrMissingReadingsRestoreSystem)
 run("testPartialWriteFailureRestoresBothFansAndRetriesRecovery", ControllerTests().testPartialWriteFailureRestoresBothFansAndRetriesRecovery)
+run("testRecoveryWaitsForFreshAutomaticModesAndRetainsOwnershipWithoutTheJournal", ControllerTests().testRecoveryWaitsForFreshAutomaticModesAndRetainsOwnershipWithoutTheJournal)
 run("testSleepWakeAndLogout", ControllerTests().testSleepWakeAndLogout)
 run("testWakeWaitsForTelemetryWithoutReacquiringTheFans", ControllerTests().testWakeWaitsForTelemetryWithoutReacquiringTheFans)
 run("testNewConsoleSessionRestoresBeforeApplyingItsOwnProfile", ControllerTests().testNewConsoleSessionRestoresBeforeApplyingItsOwnProfile)

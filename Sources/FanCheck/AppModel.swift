@@ -96,10 +96,12 @@ final class AppModel: ObservableObject {
     private var updateID = 0
     private var systemPending = false
     private var drafts: [UUID: Profile] = [:]
-    private let file = URL.applicationSupportDirectory.appendingPathComponent("Fan Check/profiles-v1.json")
+    private let file: URL
 
-    init(demo: Bool, observe: Bool = true) {
+    init(demo: Bool, observe: Bool = true,
+         profilesFile: URL = URL.applicationSupportDirectory.appendingPathComponent("Fan Check/profiles-v1.json")) {
         self.demo = demo
+        file = profilesFile
         if demo {
             state.hardware = .preview
             var control = ControllerStatus.system

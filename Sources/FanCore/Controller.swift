@@ -101,6 +101,7 @@ public final class FanController {
     private var park: ParkState = .initial
     private var preSpinDeadline: Double?
     private var controlled = false
+    private var ownsRecovery = false
     private var requests: [Int: TargetWrite] = [:]
     private var engine = CurveEngine()
     private var sleeping = false
@@ -201,7 +202,7 @@ public final class FanController {
         last = hardware.sample()
         reconcileConsole(console)
 
-        if !controlled && journal.pending && !restoreIfNeeded() { return }
+        if !controlled && (ownsRecovery || journal.pending) && !restoreIfNeeded() { return }
         if sleeping {
             status = reporting(.paused, "Cooling is managed by macOS during sleep.")
             return
@@ -281,6 +282,7 @@ public final class FanController {
                 suspend(reason: "Could not save the recovery state.")
                 return
             }
+            ownsRecovery = true
             for fan in last.fans {
                 guard let target = proposed[fan.id], hardware.setManual(fan: fan.id),
                       hardware.target(fan: fan.id, rpm: target) else {
@@ -384,13 +386,25 @@ public final class FanController {
         controlled = false
         requests.removeAll()
         preSpinDeadline = nil
-        guard journal.pending else { return true }
+        guard ownsRecovery || journal.pending else { return true }
+        ownsRecovery = true
+        // Retain durable recovery until a fresh connection confirms that both writes took effect.
+        guard journal.pending || journal.arm() else {
+            status = reporting(.recovering, "Could not save the recovery state. Checking both fans.")
+            let left = hardware.restore(fan: 0)
+            let right = hardware.restore(fan: 1)
+            _ = left && right
+            return false
+        }
         let left = hardware.restore(fan: 0)
         let right = hardware.restore(fan: 1)
-        guard left, right, journal.clear() else {
+        hardware.reopen()
+        let verified = hardware.sample().fans
+        guard left, right, verified.map(\.id) == [0, 1], verified.allSatisfy(\.automatic), journal.clear() else {
             status = reporting(.recovering, "Checking that both fans return to macOS control.")
             return false
         }
+        ownsRecovery = false
         return true
     }
 }
