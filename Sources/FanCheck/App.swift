@@ -13,7 +13,7 @@ private struct MenuControls: View {
         }
         Divider()
         Button("Use macOS control") { model.selectMode(.system) }
-            .disabled(!model.helperReady || model.busy)
+            .disabled(!model.canReturnToSystem)
         Menu("Apply profile") {
             ForEach(model.profiles) { profile in
                 Button(profile.name) { model.applyFromMenu(profile) }

@@ -58,6 +58,12 @@ struct Dashboard: View {
                 statusLine
                 if model.editingMode != .system { profileActions }
             }
+            if let result = model.state.control.lastTest {
+                Label(result.summary, systemImage: result.passed ? "checkmark.circle" : "exclamationmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(result.passed ? FanStyle.accent : .orange)
+                    .accessibilityIdentifier("fan-check-test-result")
+            }
         }
         .padding(.horizontal, 25)
         .padding(.vertical, 21)

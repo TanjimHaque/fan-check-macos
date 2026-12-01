@@ -8,6 +8,7 @@ permissions:
 jobs:
   build-and-test:
     runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
@@ -18,3 +19,5 @@ jobs:
         run: |
           ./Scripts/build.sh
           ./Scripts/install.sh --check
+      - name: Verify the source release package
+        run: ./Scripts/package-release.sh

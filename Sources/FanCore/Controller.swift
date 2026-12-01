@@ -4,6 +4,19 @@ public enum ControllerPhase: String, Codable {
     case system, waiting, active, testing, paused, suspended, recovering
 }
 
+public struct MaxTestResult: Codable, Equatable {
+    public var passed: Bool
+    public var peakRPM: [Int: Double]
+
+    public var summary: String {
+        let measurements = peakRPM.sorted { $0.key < $1.key }
+            .map { "Fan \($0.key + 1) \(Int($0.value.rounded())) RPM" }
+            .joined(separator: ", ")
+        let outcome = passed ? "Both fans reached their test speed." : "At least one fan fell short of its test speed."
+        return measurements.isEmpty ? outcome : "\(outcome) Peaks: \(measurements)."
+    }
+}
+
 public struct ControllerStatus: Codable, Equatable {
     public var phase: ControllerPhase
     public var mode: ControlMode
@@ -13,6 +26,7 @@ public struct ControllerStatus: Codable, Equatable {
     public var testRequested = false
     public var secondsRemaining: Int?
     public var targets: [Int: Double] = [:]
+    public var lastTest: MaxTestResult?
 
     public static let system = ControllerStatus(phase: .system, mode: .system,
         detail: "macOS is managing the fans.")
@@ -72,18 +86,25 @@ public final class FanController {
         case initial, waiting, retried
     }
 
+    private struct TargetWrite {
+        var rpm: Double
+        var confirmationDeadline: Double?
+    }
+
     private let hardware: FanHardware
     private let journal: RecoveryJournal
     private var selection: Selection?
     private var testOwner: UInt32?
     private var testEnds: Double?
+    private var testPeaks: [Int: Double] = [:]
+    private var lastTest: MaxTestResult?
     private var park: ParkState = .initial
     private var preSpinDeadline: Double?
     private var controlled = false
-    private var requests: [Int: Double] = [:]
-    private var writeTimes: [Int: Double] = [:]
+    private var requests: [Int: TargetWrite] = [:]
     private var engine = CurveEngine()
     private var sleeping = false
+    private var wakeDeadline: Double?
     private var safetyEventsAvailable = true
     private var last: HardwareSnapshot = .empty
     public private(set) var status = ControllerStatus.system
@@ -106,31 +127,39 @@ public final class FanController {
         guard user >= 500, user == console else {
             return .init(state: state, error: "Fan control is available to the active user on this Mac.")
         }
+        reconcileConsole(console)
         switch command.action {
         case .status:
             return .init(state: state)
         case .system:
-            selection = nil
-            endTest()
+            lastTest = nil
             suspend(reason: nil)
         case .apply:
             guard let mode = command.mode, mode != .system, let profile = command.profile else {
                 return .init(state: state, error: "Choose Fixed or Curve and provide a profile.")
             }
             guard !sleeping else { return .init(state: state, error: "Fan control is waiting for the Mac to wake.") }
+            guard status.phase != .recovering else {
+                return .init(state: state, error: "Wait for automatic control to be confirmed, then apply again.")
+            }
             do {
                 selection = Selection(mode: mode, profile: try profile.validated(), uid: user)
             } catch {
                 return .init(state: state, error: error.localizedDescription)
             }
             endTest()
+            lastTest = nil
+            wakeDeadline = nil
             engine = CurveEngine()
             if !controlled { park = .initial }
         case .test:
             guard !sleeping else { return .init(state: state, error: "Fan control is waiting for the Mac to wake.") }
+            guard status.phase != .recovering else {
+                return .init(state: state, error: "Wait for automatic control to be confirmed, then start the test again.")
+            }
             if testOwner == nil {
                 testOwner = user
-                testEnds = nil
+                lastTest = nil
                 if !controlled { park = .initial }
             }
         case .cancelTest:
@@ -146,6 +175,7 @@ public final class FanController {
     public func powerChanged(sleeping: Bool, console: UInt32?, now: Double) {
         self.sleeping = sleeping
         if sleeping {
+            wakeDeadline = nil
             endTest()
             if selection?.uid != console { selection = nil }
             park = .initial
@@ -154,6 +184,8 @@ public final class FanController {
                 status = reporting(.paused, "Cooling is managed by macOS during sleep.")
             }
         } else {
+            hardware.reopen()
+            wakeDeadline = selection == nil ? nil : now + 8
             tick(now: now, console: console)
         }
     }
@@ -165,24 +197,14 @@ public final class FanController {
     }
 
     public func tick(now: Double, console: UInt32?) {
+        defer { status.lastTest = lastTest }
         last = hardware.sample()
-        if let owner, owner != console {
-            selection = nil
-            endTest()
-            suspend(reason: "The active user changed. macOS is managing the fans.")
-            return
-        }
+        reconcileConsole(console)
 
         if !controlled && journal.pending && !restoreIfNeeded() { return }
-        if sleeping { return }
-
-        if let testEnds, now >= testEnds {
-            endTest()
-            if selection == nil {
-                suspend(reason: nil)
-                return
-            }
-            engine = CurveEngine()
+        if sleeping {
+            status = reporting(.paused, "Cooling is managed by macOS during sleep.")
+            return
         }
 
         guard owner != nil else {
@@ -192,17 +214,40 @@ public final class FanController {
             return
         }
 
-        guard safetyEventsAvailable, last.canControl, last.fans.map(\.id) == [0, 1],
-              last.fans.allSatisfy({
-                  $0.limits != nil && ($0.actual.map { (0...10000).contains($0) } ?? false) &&
-                  ($0.target.map { (0...10000).contains($0) } ?? false) && $0.mode != nil
-              }) else {
+        guard safetyEventsAvailable else {
+            suspend(reason: "Power notifications are unavailable. macOS is managing the fans.")
+            return
+        }
+        if last.requiresSystemCooling {
+            suspend(reason: "macOS needs to manage cooling at the current temperature.")
+            return
+        }
+        if let wakeDeadline, now < wakeDeadline, !last.hasControlReadings {
+            status = reporting(.paused, "Waiting for fresh fan and temperature readings after wake.")
+            return
+        }
+        wakeDeadline = nil
+        guard last.hasControlReadings else {
             suspend(reason: "Fan control is unavailable. macOS is managing the fans.")
             return
         }
-        if let fault = last.thermalFault {
-            suspend(reason: fault)
-            return
+        if testEnds != nil {
+            for fan in last.fans {
+                testPeaks[fan.id] = max(testPeaks[fan.id, default: 0], fan.actual ?? 0)
+            }
+            if let testEnds, now >= testEnds {
+                let passed = last.fans.allSatisfy { fan in
+                    (testPeaks[fan.id] ?? 0) >= (fan.maximum ?? .infinity) * 0.9 &&
+                    fan.mode == 1 && abs((fan.target ?? 0) - (fan.maximum ?? 0)) <= 100
+                }
+                lastTest = MaxTestResult(passed: passed, peakRPM: testPeaks)
+                endTest()
+                if !passed || selection == nil {
+                    suspend(reason: passed ? nil : "The max test ended and macOS is managing the fans.")
+                    return
+                }
+                engine = CurveEngine()
+            }
         }
 
         let parked = last.fans.contains { ($0.actual ?? 0) < 500 }
@@ -242,8 +287,7 @@ public final class FanController {
                     requestDeclined(parked: parked)
                     return
                 }
-                requests[fan.id] = target
-                writeTimes[fan.id] = now
+                requests[fan.id] = TargetWrite(rpm: target, confirmationDeadline: now + 2)
             }
             controlled = true
             preSpinDeadline = parked ? now + 4 : nil
@@ -261,22 +305,24 @@ public final class FanController {
             }
             for fan in last.fans {
                 guard fan.mode == 1, let target = proposed[fan.id],
-                      let lastRequest = requests[fan.id], let written = writeTimes[fan.id] else {
+                      var request = requests[fan.id], let reported = fan.target else {
                     requestDeclined(parked: parked)
                     return
                 }
-                if now - written >= 0.85, let reported = fan.target, abs(reported - lastRequest) > 100 {
+                if abs(reported - request.rpm) > 100 {
+                    if let deadline = request.confirmationDeadline, now < deadline { continue }
                     requestDeclined(parked: parked)
                     return
                 }
-                if abs(lastRequest - target) >= 30 {
+                request.confirmationDeadline = nil
+                if abs(request.rpm - target) >= 30 {
                     guard hardware.target(fan: fan.id, rpm: target) else {
                         requestDeclined(parked: parked)
                         return
                     }
-                    requests[fan.id] = target
-                    writeTimes[fan.id] = now
+                    request = TargetWrite(rpm: target, confirmationDeadline: now + 2)
                 }
+                requests[fan.id] = request
             }
         }
 
@@ -287,12 +333,18 @@ public final class FanController {
         } else {
             status = reporting(.active, "Your profile is active.")
         }
-        status.targets = requests
+        status.targets = requests.mapValues(\.rpm)
     }
 
     private func endTest() {
         testOwner = nil
         testEnds = nil
+        testPeaks.removeAll()
+    }
+
+    private func reconcileConsole(_ console: UInt32?) {
+        guard let owner, owner != console else { return }
+        suspend(reason: "The active user changed. macOS is managing the fans.")
     }
 
     private func reporting(_ phase: ControllerPhase, _ detail: String) -> ControllerStatus {
@@ -320,6 +372,7 @@ public final class FanController {
         selection = nil
         endTest()
         park = .initial
+        wakeDeadline = nil
         engine = CurveEngine()
         if restoreIfNeeded() {
             status = reason.map { reporting(.suspended, $0) } ?? .system
@@ -330,7 +383,6 @@ public final class FanController {
     private func restoreIfNeeded() -> Bool {
         controlled = false
         requests.removeAll()
-        writeTimes.removeAll()
         preSpinDeadline = nil
         guard journal.pending else { return true }
         let left = hardware.restore(fan: 0)

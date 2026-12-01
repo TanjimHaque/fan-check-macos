@@ -7,32 +7,6 @@ import os
 
 private let log = Logger(subsystem: FanCheckService.appID, category: "Controller")
 
-private final class DiskJournal: RecoveryJournal {
-    private let url = FanCheckService.journalFile
-    var pending: Bool { FileManager.default.fileExists(atPath: url.path) }
-
-    func arm() -> Bool {
-        if pending { return true }
-        let file = open(url.path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_EXCL | O_CREAT, 0o600)
-        guard file >= 0 else { return false }
-        let saved = fsync(file) == 0
-        close(file)
-        return saved && syncDirectory()
-    }
-
-    func clear() -> Bool {
-        guard unlink(url.path) == 0 || errno == ENOENT else { return false }
-        return syncDirectory()
-    }
-
-    private func syncDirectory() -> Bool {
-        let folder = open(url.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC | O_DIRECTORY)
-        guard folder >= 0 else { return false }
-        defer { close(folder) }
-        return fsync(folder) == 0
-    }
-}
-
 private final class Host {
     private let queue = DispatchQueue(label: "io.fancheck.macos.controls")
     private let controller = FanController(hardware: SMCFanHardware(allowsWrites: true), journal: DiskJournal())
@@ -62,7 +36,7 @@ private final class Host {
 
     func powerChanged(sleeping: Bool) {
         queue.sync {
-            controller.powerChanged(sleeping: sleeping, console: Self.consoleUID(), now: now)
+            settlePowerChange(controller, sleeping: sleeping, console: Self.consoleUID())
             recordPhase()
         }
     }
@@ -151,6 +125,8 @@ private func recover() -> Int32 {
     let journal = DiskJournal()
     guard journal.pending else { return 0 }
     guard geteuid() == 0, SMCFanHardware.model == SMCFanHardware.initialModel else { return 1 }
+    guard let lock = ControllerLock() else { return 1 }
+    defer { withExtendedLifetime(lock) {} }
     let controller = FanController(hardware: SMCFanHardware(allowsWrites: true), journal: journal)
     for _ in 0..<8 {
         controller.tick(now: ProcessInfo.processInfo.systemUptime, console: nil)
@@ -163,9 +139,15 @@ private func recover() -> Int32 {
 
 if CommandLine.arguments.dropFirst() == ["--probe"] { exit(probe()) }
 if CommandLine.arguments.dropFirst() == ["--recover"] { exit(recover()) }
+if CommandLine.arguments.dropFirst() == ["--hardware-check"] { exit(HardwareAcceptance.run()) }
 
 guard geteuid() == 0, let identity = FanCheckService.identity() else {
     fputs("Install the Fan Check helper using the repository installer.\n", stderr)
+    exit(1)
+}
+
+guard let lock = ControllerLock() else {
+    fputs("Another Fan Check process is using the controller.\n", stderr)
     exit(1)
 }
 
@@ -193,6 +175,6 @@ let signals = [SIGTERM, SIGINT, SIGQUIT].map { sig -> DispatchSourceSignal in
     source.resume()
     return source
 }
-withExtendedLifetime((listener, listenerDelegate, timer, signals)) {
+withExtendedLifetime((lock, listener, listenerDelegate, timer, signals)) {
     CFRunLoopRun()
 }

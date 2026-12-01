@@ -57,9 +57,11 @@ private final class SimulatedMac: FanHardware {
     var reading = HardwareSnapshot.preview
     var allowManual = true
     var rejectsTargetOn: Int?
+    var delaysTargetReadback = false
     var blocksRestore = false
     var manualAttempts = 0
     var targets: [Int: Double] = [:]
+    var restoreAttempts = 0
 
     init(parked: Bool = false) {
         for index in reading.fans.indices {
@@ -85,11 +87,12 @@ private final class SimulatedMac: FanHardware {
               reading.fans[fan].limits?.contains(rpm) == true else { return false }
         targets[fan] = rpm
         reading.fans[fan].actual = rpm
-        reading.fans[fan].target = rpm
+        if !delaysTargetReadback { reading.fans[fan].target = rpm }
         return true
     }
 
     func restore(fan: Int) -> Bool {
+        restoreAttempts += 1
         guard !blocksRestore else { return false }
         reading.fans[fan].mode = 0
         return true
@@ -245,6 +248,42 @@ final class ControllerTests {
         command(.test, controller, at: 1)
         controller.tick(now: 11, console: owner)
         expectEqual(controller.status.phase, .system)
+        expectEqual(controller.status.lastTest?.passed, true)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
+    }
+
+    func testMaxTestReportsFailureForAWeakFanAndRestoresSystem() {
+        let mac = SimulatedMac()
+        let controller = FanController(hardware: mac, journal: MemoryJournal())
+        apply(controller, mode: .fixed)
+        command(.test, controller, at: 1)
+        mac.reading.fans[1].actual = 4100
+        controller.tick(now: 6, console: owner)
+        controller.tick(now: 11, console: owner)
+        expectEqual(controller.status.lastTest?.passed, false)
+        expectEqual(controller.status.lastTest?.peakRPM[1], 4100)
+        expectEqual(controller.status.mode, .system)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
+    }
+
+    func testLateTargetReadbackIsToleratedButMissingConfirmationRestoresSystem() {
+        let mac = SimulatedMac()
+        let controller = FanController(hardware: mac, journal: MemoryJournal())
+        mac.delaysTargetReadback = true
+        apply(controller, mode: .fixed)
+        controller.tick(now: 1, console: owner)
+        expectEqual(controller.status.phase, .active)
+        mac.reading.fans[0].target = 2500
+        mac.reading.fans[1].target = 2500
+        controller.tick(now: 1.8, console: owner)
+        expectEqual(controller.status.phase, .active)
+        var faster = Profile.presets[1]
+        faster.left.fixedRPM = 3300
+        _ = controller.handle(.init(.apply, mode: .fixed, profile: faster), user: owner, console: owner, now: 2)
+        controller.tick(now: 3.9, console: owner)
+        expectEqual(controller.status.phase, .active)
+        controller.tick(now: 4.1, console: owner)
+        expectEqual(controller.status.phase, .suspended)
         expect(mac.reading.fans.allSatisfy(\.automatic))
     }
 
@@ -313,6 +352,39 @@ final class ControllerTests {
         expectFalse(mac.reading.fans.contains { $0.mode == 1 })
     }
 
+    func testWakeWaitsForTelemetryWithoutReacquiringTheFans() {
+        let mac = SimulatedMac()
+        let controller = FanController(hardware: mac, journal: MemoryJournal())
+        apply(controller)
+        controller.powerChanged(sleeping: true, console: owner, now: 2)
+        mac.reading.cpu = nil
+        controller.powerChanged(sleeping: false, console: owner, now: 3)
+        controller.tick(now: 8, console: owner)
+        expectEqual(controller.status.phase, .paused)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
+        mac.reading.cpu = 65
+        controller.tick(now: 9, console: owner)
+        expectEqual(controller.status.phase, .active)
+        controller.powerChanged(sleeping: true, console: owner, now: 10)
+        mac.reading.cpu = nil
+        controller.powerChanged(sleeping: false, console: owner, now: 11)
+        controller.tick(now: 20, console: owner)
+        expectEqual(controller.status.phase, .suspended)
+        expect(mac.reading.fans.allSatisfy(\.automatic))
+    }
+
+    func testNewConsoleSessionRestoresBeforeApplyingItsOwnProfile() {
+        let mac = SimulatedMac()
+        let controller = FanController(hardware: mac, journal: MemoryJournal())
+        apply(controller)
+        let result = controller.handle(.init(.apply, mode: .fixed, profile: Profile.presets[1]),
+                                       user: 502, console: 502, now: 1)
+        expectEqual(result.error, nil)
+        expectEqual(mac.restoreAttempts, 2)
+        expectEqual(mac.manualAttempts, 4)
+        expectEqual(controller.status.mode, .fixed)
+    }
+
     func testUnverifiedWritesDisabledAndOtherUserRejected() {
         let mac = SimulatedMac()
         let journal = MemoryJournal()
@@ -346,10 +418,14 @@ run("testUnselectedHotSensorStillRaisesTheSafetyFloor", ProfileTests().testUnsel
 run("testProfileRunsWithoutClientThenRestartRestoresSystem", ControllerTests().testProfileRunsWithoutClientThenRestartRestoresSystem)
 run("testMaxTestReturnsToPriorProfileWhenFinishedOrCanceled", ControllerTests().testMaxTestReturnsToPriorProfileWhenFinishedOrCanceled)
 run("testStandaloneTestReturnsToSystem", ControllerTests().testStandaloneTestReturnsToSystem)
+run("testMaxTestReportsFailureForAWeakFanAndRestoresSystem", ControllerTests().testMaxTestReportsFailureForAWeakFanAndRestoresSystem)
+run("testLateTargetReadbackIsToleratedButMissingConfirmationRestoresSystem", ControllerTests().testLateTargetReadbackIsToleratedButMissingConfirmationRestoresSystem)
 run("testParkedFansWaitAndRetryWhenSpinning", ControllerTests().testParkedFansWaitAndRetryWhenSpinning)
 run("testHotOrMissingReadingsRestoreSystem", ControllerTests().testHotOrMissingReadingsRestoreSystem)
 run("testPartialWriteFailureRestoresBothFansAndRetriesRecovery", ControllerTests().testPartialWriteFailureRestoresBothFansAndRetriesRecovery)
 run("testSleepWakeAndLogout", ControllerTests().testSleepWakeAndLogout)
+run("testWakeWaitsForTelemetryWithoutReacquiringTheFans", ControllerTests().testWakeWaitsForTelemetryWithoutReacquiringTheFans)
+run("testNewConsoleSessionRestoresBeforeApplyingItsOwnProfile", ControllerTests().testNewConsoleSessionRestoresBeforeApplyingItsOwnProfile)
 run("testUnverifiedWritesDisabledAndOtherUserRejected", ControllerTests().testUnverifiedWritesDisabledAndOtherUserRejected)
 run("testExternalControllerIsPreserved", ControllerTests().testExternalControllerIsPreserved)
 print("\(scenarios) scenarios, \(failures) failures")

@@ -55,14 +55,17 @@ public struct HardwareSnapshot: Codable, Equatable {
         }
     }
 
-    public var thermalFault: String? {
-        guard let cpu, let gpu, (1...125).contains(cpu), (1...125).contains(gpu) else {
-            return "A CPU or GPU temperature reading is unavailable."
+    public var requiresSystemCooling: Bool {
+        thermal == "serious" || thermal == "critical" || (cpu ?? 0) >= 90 || (gpu ?? 0) >= 90
+    }
+
+    public var hasControlReadings: Bool {
+        guard thermal == "nominal" || thermal == "fair",
+              let cpu, let gpu, (1...125).contains(cpu), (1...125).contains(gpu) else { return false }
+        return canControl && fans.map(\.id) == [0, 1] && fans.allSatisfy { fan in
+            fan.limits != nil && (fan.actual.map { (0...10000).contains($0) } ?? false) &&
+            (fan.target.map { (0...10000).contains($0) } ?? false) && fan.mode != nil
         }
-        if thermal == "serious" || thermal == "critical" || thermal == "unknown" || max(cpu, gpu) >= 90 {
-            return "macOS needs to manage cooling at the current temperature."
-        }
-        return nil
     }
 
     public static let empty = HardwareSnapshot(model: "", canControl: false, cpu: nil, gpu: nil, thermal: "unknown", fans: [])
@@ -78,6 +81,11 @@ public protocol FanHardware: AnyObject {
     func setManual(fan: Int) -> Bool
     func target(fan: Int, rpm: Double) -> Bool
     func restore(fan: Int) -> Bool
+    func reopen()
+}
+
+public extension FanHardware {
+    func reopen() {}
 }
 
 public final class SMCFanHardware: FanHardware {
@@ -100,6 +108,12 @@ public final class SMCFanHardware: FanHardware {
     }
 
     deinit { fc_smc_close(connection) }
+
+    public func reopen() {
+        fc_smc_close(connection)
+        connection = 0
+        recoveryReads = 0
+    }
 
     private func byte(_ key: String) -> UInt8? {
         var value: UInt8 = 0

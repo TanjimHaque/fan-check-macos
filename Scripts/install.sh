@@ -38,10 +38,15 @@ if [[ "${1:-}" == "--check" && "$#" == 1 ]]; then
     printf '%s\n' "Application, helper, code signatures, and launch manifest validated."
     exit 0
 fi
-if [[ "$#" != 0 || "$EUID" != 0 ]]; then
+if [[ "$EUID" != 0 ]]; then
     printf '%s\n' "Run ./Scripts/build.sh and then sudo ./Scripts/install.sh." >&2
     exit 2
 fi
+if [[ "${1:-}" != "--locked" ]]; then
+    [[ "$#" == 0 ]] || exit 2
+    exec /usr/bin/lockf -k -t 0 /var/run/io.fancheck.macos.maintenance.lock /bin/bash "$0" --locked
+fi
+[[ "$#" == 1 ]] || exit 2
 if [[ "$(sysctl -n hw.model)" != "MacBookPro18,2" ]]; then
     printf '%s\n' "This Mac can run the monitor. The control helper is available on MacBookPro18,2." >&2
     exit 1

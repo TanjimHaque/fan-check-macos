@@ -6,6 +6,11 @@ if [[ "$EUID" != 0 ]]; then
     printf '%s\n' "Run sudo ./Scripts/uninstall.sh." >&2
     exit 2
 fi
+if [[ "${1:-}" != "--locked" ]]; then
+    [[ "$#" == 0 ]] || exit 2
+    exec /usr/bin/lockf -k -t 0 /var/run/io.fancheck.macos.maintenance.lock /bin/bash "$0" --locked
+fi
+[[ "$#" == 1 ]] || exit 2
 app="/Applications/Fan Check.app"
 support="/Library/Application Support/Fan Check"
 label="io.fancheck.macos.controller"
@@ -32,7 +37,7 @@ if ! "$helper" --recover; then
     if [[ -f "$plist" ]]; then launchctl bootstrap system "$plist" || true; fi
     exit 1
 fi
-rm -f "$plist" "$support/Identity.plist"
+rm -f "$plist" "$support/Identity.plist" "$support/Controller.lock"
 rm -rf "$app"
 rmdir "$support" 2>/dev/null || true
 printf '%s\n' "Fan Check was removed. Saved profiles remain in your user Library."

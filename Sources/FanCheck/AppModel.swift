@@ -94,6 +94,7 @@ final class AppModel: ObservableObject {
     private var updating = false
     private var firstRemote = true
     private var updateID = 0
+    private var systemPending = false
     private var drafts: [UUID: Profile] = [:]
     private let file = URL.applicationSupportDirectory.appendingPathComponent("Fan Check/profiles-v1.json")
 
@@ -142,6 +143,7 @@ final class AppModel: ObservableObject {
     }
     var isTesting: Bool { state.control.phase == .testing || state.control.testRequested }
     var canApply: Bool { helperReady && state.hardware.canControl && !busy }
+    var canReturnToSystem: Bool { helperReady || busy }
 
     func select(_ id: UUID) {
         rememberDraft()
@@ -153,7 +155,7 @@ final class AppModel: ObservableObject {
 
     func selectMode(_ mode: ControlMode) {
         editingMode = mode
-        if mode == .system { submit(.init(.system)) }
+        if mode == .system, canReturnToSystem { submit(.init(.system)) }
     }
 
     func create(copying: Bool) {
@@ -266,7 +268,10 @@ final class AppModel: ObservableObject {
     }
 
     func submit(_ command: ServiceCommand) {
-        guard !busy else { return }
+        guard !busy else {
+            if command.action == .system { systemPending = true }
+            return
+        }
         if demo {
             if let reply = demoRuntime?.submit(command) {
                 state = reply.state
@@ -277,7 +282,13 @@ final class AppModel: ObservableObject {
         updateID += 1
         busy = true
         Task {
-            defer { busy = false }
+            defer {
+                busy = false
+                if systemPending {
+                    systemPending = false
+                    if command.action != .system { submit(.init(.system)) }
+                }
+            }
             do {
                 let reply = try await HelperClient.send(command)
                 state = reply.state
